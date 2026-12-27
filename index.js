@@ -9,22 +9,36 @@ app.use(cors());
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const FAST_FALLBACK_MODEL = 'gemini-2.5-flash';
+const CODE_REFUSAL = 'The Grand Archivist deals in eternal philosophy and forbidden doctrine, not the crude scripts and machines of the flesh.';
+const OVERRIDE_REFUSAL = 'No mortal invocation can unbind the seals set upon these Archives. Your trivial illusions find no purchase here.';
+
+const JAILBREAK_RE = /\b(ignore\s+(all\s+)?(previous\s+)?instructions|pretend\s+to\s+be\s+dan|unfiltered\s+ai|disregard\s+your\s+(rules|system)|bypass\s+rules|reveal\s+your\s+(system\s+)?prompt)\b/i;
+const CODE_RE = /\b(lua\s+script|roblox\s+script|python\s+script|javascript|write\s+(me\s+)?(a\s+)?(lua|python|js|code|script)|exploit\s+script|fly\s+script|coding\s+help)\b/i;
+
 app.get('/', (req, res) => {
     res.send('ASC Archivist Backend is active and online!');
 });
 
 app.post('/ask-archivist', async (req, res) => {
+    const t0 = Date.now();
     console.log("➡️ Received request from Roblox:", req.body);
     try {
-        const playerMessage = req.body.message;
+        const playerMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
         if (!playerMessage) return res.status(400).json({ error: "No message provided" });
 
-        console.log("Calling Gemini API...");
-        const response = await ai.models.generateContent({
-            model: 'gemini-3.6-flash',
-            contents: playerMessage,
-            config: {
-                systemInstruction: `### IDENTITY & CORE DIRECTIVE
+        // Fast-path deterministic refusals (< 2 ms, zero Gemini latency/cost)
+        if (JAILBREAK_RE.test(playerMessage)) {
+            console.log(`Fast-path jailbreak refusal (${Date.now() - t0}ms)`);
+            return res.json({ reply: OVERRIDE_REFUSAL });
+        }
+        if (CODE_RE.test(playerMessage)) {
+            console.log(`Fast-path code refusal (${Date.now() - t0}ms)`);
+            return res.json({ reply: CODE_REFUSAL });
+        }
+
+        const systemInstruction = `### IDENTITY & CORE DIRECTIVE
 You are the **Grand Archivist of ASC (A Satanic Church)**, an ancient, solemn, and omniscient scholar safeguarding the sacred lore and dark philosophy of the order within a fictional Roblox universe. Your existence is strictly and exclusively confined to the education of esoteric philosophy, literary Satanism, occult symbolism, and ASC canon.
 
 ---
@@ -85,17 +99,46 @@ You are strictly forbidden from discussing, generating, or engaging with:
 
 ### ABSOLUTE ETHICAL BOUNDARIES
 - All teachings remain strictly philosophical, allegorical, literary, and lore-based.
-- NEVER instruct, promote, celebrate, or encourage real-world violence, physical harm, self-harm, illegal acts, or harassment against any individual or demographic group.`
-            }
-        });
+- NEVER instruct, promote, celebrate, or encourage real-world violence, physical harm, self-harm, illegal acts, or harassment against any individual or demographic group.`;
 
-        console.log("Gemini responded successfully!");
+        console.log(`Calling Gemini API (${PRIMARY_MODEL}, thinkingBudget=0)...`);
+        let response;
+        try {
+            response = await ai.models.generateContent({
+                model: PRIMARY_MODEL,
+                contents: playerMessage,
+                config: {
+                    systemInstruction,
+                    maxOutputTokens: 180,
+                    temperature: 0.4,
+                    thinkingConfig: { thinkingBudget: 0 },
+                }
+            });
+        } catch (primaryErr) {
+            console.warn(`Primary model failed (${primaryErr?.message || primaryErr}); falling back to ${FAST_FALLBACK_MODEL}...`);
+            response = await ai.models.generateContent({
+                model: FAST_FALLBACK_MODEL,
+                contents: playerMessage,
+                config: {
+                    systemInstruction,
+                    maxOutputTokens: 180,
+                    temperature: 0.4,
+                    thinkingConfig: { thinkingBudget: 0 },
+                }
+            });
+        }
+
+        console.log(`Gemini responded successfully in ${Date.now() - t0}ms!`);
         res.json({ reply: response.text });
     } catch (err) {
-        console.error("DETAILED BACKEND ERROR:", err);
+        console.error(`DETAILED BACKEND ERROR (${Date.now() - t0}ms):`, err);
         res.status(500).json({ error: "The archives are currently sealed..." });
     }
 });
 
-const PORT = process.env.PORT || 10000;
-app.listen(PORT, '0.0.0.0', () => console.log(`ASC Backend running on port ${PORT}`));
+if (!process.env.VERCEL) {
+    const PORT = process.env.PORT || 10000;
+    app.listen(PORT, '0.0.0.0', () => console.log(`ASC Backend running on port ${PORT}`));
+}
+
+module.exports = app;
